@@ -9,21 +9,45 @@ lo script e per il debug.
 
 1. **Teach**: con lo strato **vuoto** davanti alla camera si salva un'immagine di
    riferimento (`/ref.pgm` nella memoria della Nicla).
-2. A ogni fotogramma (~11 fps) si confronta l'immagine con il riferimento dentro la
-   zona `ROI`. Se compare una zona cambiata più grande di `MIN_BLOB_PIXELS`, lo
-   strato è **non vuoto**.
-3. L'esito cambia solo dopo `CONFIRM_FRAMES` fotogrammi concordi (anti-sfarfallio).
+2. A ogni fotogramma (~10 fps) si confronta l'immagine con il riferimento dentro la
+   zona controllata (ROI). Se compare una zona cambiata più grande dell'area minima,
+   lo strato è **non vuoto**.
+3. Un oggetto toglie il via libera **subito** (al primo fotogramma); per tornare
+   "vuoto" servono "Fotogrammi di conferma" fotogrammi vuoti consecutivi.
 
 ## Segnali
 
 | Pin Nicla | Direzione | Significato |
 |-----------|-----------|-------------|
-| `GPIO0`   | uscita    | **Alto (3,3 V) = strato VUOTO**. Basso = non vuoto, oppure sensore spento/bloccato/in teach (fail-safe) |
-| `GPIO1`   | ingresso  | Chiuso a **GND** per ≥ 1 s = nuovo teach (attivo basso: la scheda ha un pull-up su GPIO1–3) |
+| `GPIO0`   | uscita    | **Alto (3,3 V) = strato VUOTO, via libera**. Basso = non vuoto, controllo non abilitato, sensore spento/bloccato/in teach (fail-safe) |
+| `GPIO1`   | ingresso  | Chiuso a **GND** per ≥ 1 s = nuovo teach |
+| `GPIO2`   | ingresso  | **Abilita controllo** (se attivato nella pagina web): chiuso a GND = abilitato. Aperto/scollegato = uscita sempre bassa |
 | `GND`     | –         | massa comune |
 
-LED: **verde** = vuoto, **rosso** = non vuoto, **blu** = teach in corso
-(blu lampeggiante = nessun riferimento, teach automatico tra 5 s).
+Gli ingressi sono attivi bassi perché la scheda ha pull-up su GPIO1–3.
+
+LED: **verde** = vuoto, **rosso** = non vuoto, **spento** = in attesa di abilitazione,
+**blu** = teach in corso (blu lampeggiante = nessun riferimento, teach automatico tra 5 s),
+**viola** = errore.
+
+### Uso con la greca (abilitazione dal PLC)
+
+Per fermare il ritorno della greca se è rimasto un barattolo:
+
+1. Attiva **"Usa ingresso abilitazione (GPIO2)"** nella pagina web e salva.
+2. Acquisisci il riferimento con la greca **ferma nella sua posizione** e il nastro vuoto
+   (anche da PLC, chiudendo GPIO1 in quel momento).
+3. In ciclo: greca ferma → il PLC chiude GPIO2 → la Nicla controlla. Appena abilitata
+   riparte sempre da "non vuoto" e dà via libera solo dopo "Fotogrammi di conferma"
+   fotogrammi vuoti (con 3 ≈ 0,3 s).
+4. Il PLC fa tornare la greca **solo se GPIO0 è alto**; altrimenti ferma e dà allarme.
+   Il PLC apre GPIO2 prima che la greca si muova (con la greca in movimento il confronto
+   non è valido).
+
+Impostazioni consigliate per il nastro modulare: Sfocatura **2** (il motivo del nastro
+sparisce), Area minima **30–40 px** (un tappo metallico visto in parte vale ~60 px),
+ROI solo sul nastro tra le guide. Serve una luce stabile sopra l'area che faccia
+brillare i tappi: il vetro trasparente da solo si vede poco.
 
 ### Collegamento a un PLC a 24 V
 
@@ -32,8 +56,9 @@ I pin della Nicla sono a **3,3 V**: **non collegarli direttamente** a ingressi/u
 - **Uscita → PLC**: GPIO0 pilota un modulo relè o un optoisolatore a 3,3 V
   (ingresso compatibile 3,3 V, es. modulo optoisolato PC817) il cui contatto/transistor
   porta i 24 V all'ingresso del PLC.
-- **PLC → teach**: un'uscita del PLC eccita un relè (o optoisolatore) il cui contatto
-  chiude GPIO1 verso GND della Nicla. In alternativa un pulsante a GND.
+- **PLC → teach / abilitazione**: un'uscita del PLC eccita un relè (o optoisolatore) il
+  cui contatto chiude GPIO1 (teach) o GPIO2 (abilitazione) verso GND della Nicla.
+  Per il teach va bene anche un pulsante a GND.
 
 ## Installazione
 
@@ -95,7 +120,8 @@ Per rifare il teach senza pagina web: chiudi GPIO1 a GND per 1 s, oppure cancell
 | Zona controllata (ROI) | Rettangolo dell'immagine 320×240 che contiene solo lo strato. Escludere bordi macchina, persone che passano, zone con riflessi. |
 | Soglia differenza | Più alta = meno sensibile a ombre/variazioni di luce, ma rischia di non vedere barattoli di colore simile al fondo. |
 | Area minima oggetto | Va sotto l'area di **un barattolo** nel punto più lontano dalla camera (con la vista inclinata i barattoli lontani appaiono più piccoli). La pagina mostra l'area di ogni oggetto rilevato: usala per tarare. |
-| Fotogrammi di conferma | Fotogrammi concordi prima di cambiare uscita (5 ≈ 0,5 s). |
+| Fotogrammi di conferma | Fotogrammi vuoti consecutivi prima di dare via libera (5 ≈ 0,5 s). Un oggetto toglie il via libera subito. |
+| Usa ingresso abilitazione | Se attivo, via libera solo con GPIO2 chiuso a GND (vedi "Uso con la greca"). |
 | Sfocatura / Erosione | Riducono il rumore. Dopo aver cambiato la sfocatura rifai il riferimento. |
 
 I valori predefiniti sono in `DEFAULTS` in `main.py`. In testa al file restano anche

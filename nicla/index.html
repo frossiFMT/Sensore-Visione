@@ -39,6 +39,9 @@
   .out.full .lamp { background: #ef4444; box-shadow: 0 0 18px #ef4444, inset 0 -4px 8px rgba(0,0,0,.15); }
   .out .big { font-size: 22px; font-weight: 700; }
   .out.empty .big { color: var(--ok); } .out.full .big { color: var(--ko); }
+  .out.wait { background: #f3f4f6; border-color: #9ca3af; }
+  .out.wait .big { color: #4b5563; }
+  .pin small { display: block; margin-top: 4px; }
   .out .sub { color: var(--muted); font-size: 13px; }
   .pin { margin-left: auto; text-align: right; font-size: 13px; color: var(--muted); }
   .pin b { display: block; font-size: 18px; color: var(--ink); font-variant-numeric: tabular-nums; }
@@ -105,7 +108,7 @@
           <div class="big" id="outText">—</div>
           <div class="sub" id="outSub">in attesa dei dati dal sensore</div>
         </div>
-        <div class="pin">GPIO0<b id="pinVal">—</b></div>
+        <div class="pin">GPIO0<b id="pinVal">—</b><small id="enVal"></small></div>
       </div>
       <div class="note err" id="errNote"></div>
     </section>
@@ -175,6 +178,8 @@
 
 <script>
 const FIELDS = [
+  { k: "enable_input", label: "Usa ingresso abilitazione (GPIO2)", bool: true,
+    help: "Se attivo, l'uscita può diventare ALTA solo mentre il PLC chiude GPIO2 a GND (es. greca ferma in posizione). Ingresso scollegato = uscita sempre bassa." },
   { k: "light_comp", label: "Compensazione luminosità", bool: true,
     help: "Corregge le variazioni di esposizione automatica della camera. Lasciala attiva." },
   { k: "diff_threshold", label: "Soglia differenza", unit: "livelli di grigio",
@@ -182,7 +187,7 @@ const FIELDS = [
   { k: "min_blob_pixels", label: "Area minima oggetto", unit: "pixel", sliderMax: 5000,
     help: "Deve essere minore dell'area di un barattolo nel punto più lontano dalla camera." },
   { k: "confirm_frames", label: "Fotogrammi di conferma", unit: "fotogrammi", sliderMax: 30,
-    help: "Fotogrammi consecutivi concordi prima di cambiare l'uscita (anti-sfarfallio)." },
+    help: "Fotogrammi vuoti consecutivi prima di dare il via libera (10 ≈ 1 s). Un oggetto toglie il via libera subito, senza attesa." },
   { k: "blur", label: "Sfocatura", unit: "0 = no",
     help: "Riduce il rumore. Se la cambi, rifai l'acquisizione del riferimento." },
   { k: "erode", label: "Erosione", unit: "0 = no",
@@ -395,15 +400,21 @@ function showStatus(st) {
     o.className = "out";
     $("outText").textContent = "ACQUISIZIONE RIFERIMENTO";
     $("outSub").textContent = "uscita bassa durante l'acquisizione";
+  } else if (st.checking === false) {
+    o.className = "out wait";
+    $("outText").textContent = "IN ATTESA ABILITAZIONE";
+    $("outSub").textContent = "uscita bassa finché il PLC non attiva GPIO2 · ora vede: " +
+      (st.frame_empty ? "vuoto" : `${st.n_blobs} oggetti`);
   } else {
     o.className = "out " + (st.empty ? "empty" : "full");
     $("outText").textContent = st.empty ? "STRATO VUOTO" : "STRATO NON VUOTO";
     const conf = parseInt($("n_confirm_frames")?.value || "0", 10);
     $("outSub").textContent = st.frame_empty === st.empty
       ? (st.empty ? "nessun oggetto nella zona" : `${st.n_blobs} oggetti nella zona`)
-      : `in cambiamento… ${st.streak}/${saved ? saved.confirm_frames : conf} fotogrammi`;
+      : `conferma vuoto… ${st.streak}/${saved ? saved.confirm_frames : conf} fotogrammi`;
   }
   $("pinVal").textContent = st.out ? "ALTO" : "BASSO";
+  $("enVal").textContent = st.enable_mode ? "GPIO2 abilitazione: " + (st.enable_pin ? "ATTIVA" : "non attiva") : "";
   const en = $("errNote");
   if (st.error && st.error_age >= 0 && st.error_age < 60) {
     en.classList.add("show");
@@ -430,6 +441,7 @@ function online(ok, st) {
     $("outText").textContent = "NESSUN DATO";
     $("outSub").textContent = "verifica la connessione WiFi al sensore";
     $("pinVal").textContent = "—";
+    $("enVal").textContent = "";
   }
 }
 

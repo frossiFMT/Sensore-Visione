@@ -9,8 +9,10 @@
 #   OUT_PIN alto (3.3 V)  -> strato VUOTO confermato
 #   OUT_PIN basso          -> strato NON vuoto, oppure sensore spento/in errore/in teach
 #
-# Ingresso dal PLC:
-#   TEACH_PIN chiuso a GND per >= TEACH_HOLD_MS -> memorizza un nuovo riferimento
+# Ingressi dal PLC (chiusi a GND = attivi):
+#   TEACH_PIN per >= TEACH_HOLD_MS -> memorizza un nuovo riferimento
+#   ENABLE_PIN (se "enable_input" = 1) -> controllo abilitato; non attivo = uscita sempre bassa.
+#     Appena abilitato serve una conferma fresca di "confirm_frames" fotogrammi.
 #
 # Interfaccia web (WiFi): immagine dal vivo, parametri, teach, stato uscita.
 #   Modo "AP": la Nicla crea la rete AP_SSID -> aprire http://192.168.4.1
@@ -38,6 +40,7 @@ HTTP_PORT = 80
 OUT_PIN = "GPIO0"                 # uscita verso PLC
 TEACH_PIN = "GPIO1"               # ingresso richiesta teach dal PLC (attivo basso)
 TEACH_HOLD_MS = 1000
+ENABLE_PIN = "GPIO2"              # ingresso "abilita controllo" dal PLC (attivo basso)
 
 REF_PATH = "/ref.pgm"
 CFG_PATH = "/config.json"
@@ -57,8 +60,10 @@ DEFAULTS = {
     "erode": 1,                   # erosione: elimina puntini isolati (0 = disattiva)
     "jpeg_quality": 50,           # qualita' immagine inviata alla pagina web
     "light_comp": 1,              # compensazione luminosita' (il GC2145 non blocca l'esposizione)
+    "enable_input": 0,            # 1 = l'uscita puo' andare alta solo con ENABLE_PIN attivo
 }
 LIMITS = {
+    "enable_input": (0, 1),
     "light_comp": (0, 1),
     "diff_threshold": (1, 255),
     "min_blob_pixels": (10, 76800),   # valori piu' bassi fanno contare il rumore come oggetti
@@ -75,6 +80,9 @@ out.low()                         # fail-safe: all'avvio "non confermato vuoto"
 # Sulla Nicla Vision GPIO1..3 hanno pull-up sulla scheda: il teach e' ATTIVO BASSO
 # (contatto pulito / rele' / pulsante che chiude TEACH_PIN verso GND).
 teach_in = Pin(TEACH_PIN, Pin.IN, Pin.PULL_UP)
+# Abilitazione dal PLC (es. greca ferma in posizione): chiusa a GND = controllo abilitato.
+# Scollegata = NON abilitata (fail-safe: l'uscita resta bassa).
+enable_in = Pin(ENABLE_PIN, Pin.IN, Pin.PULL_UP)
 
 
 def log(*a):
@@ -260,6 +268,7 @@ last_blobs = []
 fps = 0.0
 frame_no = 0
 raw = None
+checking = True                   # controllo abilitato (sempre, se enable_input = 0)
 light_k = 1.0                     # fattore di compensazione luminosita' applicato
 diff_p99 = 0                      # differenza tipica nella ROI (99 percentile): guida per la soglia
 last_error = ""
@@ -288,6 +297,9 @@ def status():
         "error": last_error,
         "error_age": (time.ticks_diff(time.ticks_ms(), last_error_ms) // 1000) if last_error else -1,
         "error_count": error_count,
+        "enable_mode": cfg["enable_input"],
+        "enable_pin": enable_in.value() == 0,
+        "checking": checking,
         "light_k": round(light_k, 2),
         "diff_p99": diff_p99,
     }
@@ -455,7 +467,7 @@ clock = time.clock()
 def step():
     """Un ciclo di controllo: teach se richiesto, acquisizione, rilevamento, uscita."""
     global teach_since, teach_pending, teach_count, has_ref, state_empty, streak
-    global raw, last_blobs, frame_empty, frame_no, fps, light_k, diff_p99
+    global raw, last_blobs, frame_empty, frame_no, fps, light_k, diff_p99, checking
 
     # --- richiesta teach dal PLC (pin) ---
     if teach_in.value() == 0:
@@ -493,15 +505,30 @@ def step():
     frame_empty = len(last_blobs) == 0
     frame_no += 1
 
-    # --- conferma su piu' fotogrammi (anti-sfarfallio) ---
-    if frame_empty != state_empty:
+    # --- abilitazione dal PLC ---
+    active = (not cfg["enable_input"]) or enable_in.value() == 0
+    if active and not checking:
+        # Appena abilitato si riparte da "non vuoto": serve una conferma
+        # fresca di confirm_frames fotogrammi, mai un esito vecchio.
+        state_empty, streak = False, 0
+    checking = active
+
+    # --- conferma asimmetrica (lato sicuro) ---
+    # Un oggetto visto toglie SUBITO il via libera; per tornare "vuoto" servono
+    # confirm_frames fotogrammi vuoti consecutivi.
+    if not frame_empty:
+        state_empty, streak = False, 0
+    elif not state_empty:
         streak += 1
         if streak >= cfg["confirm_frames"]:
-            state_empty, streak = frame_empty, 0
+            state_empty, streak = True, 0
     else:
         streak = 0
 
-    if state_empty:
+    if not checking:
+        out.low()                                     # non abilitato: mai via libera
+        leds(0, 0, 0)
+    elif state_empty:
         out.high()
         leds(0, 1, 0)
     else:
