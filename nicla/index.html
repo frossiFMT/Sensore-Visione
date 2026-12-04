@@ -1,0 +1,451 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Controllo strato vuoto</title>
+<style>
+  :root {
+    --bg: #f3f4f6; --card: #fff; --ink: #111827; --muted: #6b7280; --line: #e5e7eb;
+    --ok: #15803d; --ok-bg: #dcfce7; --ko: #b91c1c; --ko-bg: #fee2e2;
+    --accent: #1d4ed8; --warn: #b45309; --warn-bg: #fef3c7;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+         background: var(--bg); color: var(--ink); }
+  header { display: flex; align-items: center; gap: 12px; padding: 10px 16px;
+           background: #111827; color: #fff; }
+  header h1 { font-size: 17px; margin: 0; font-weight: 600; flex: 1; }
+  .conn { display: flex; align-items: center; gap: 6px; font-size: 13px; color: #d1d5db; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: #6b7280; }
+  .dot.on { background: #22c55e; } .dot.off { background: #ef4444; }
+
+  main { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 14px;
+         padding: 14px; max-width: 1200px; margin: 0 auto; }
+  @media (max-width: 860px) { main { grid-template-columns: 1fr; } }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
+  .card h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em;
+             color: var(--muted); margin: 0 0 10px; font-weight: 600; }
+  .col { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+
+  /* Indicatore uscita */
+  .out { display: flex; align-items: center; gap: 14px; padding: 14px; border-radius: 10px;
+         border: 2px solid var(--line); transition: background .15s, border-color .15s; }
+  .out.empty { background: var(--ok-bg); border-color: var(--ok); }
+  .out.full { background: var(--ko-bg); border-color: var(--ko); }
+  .lamp { width: 54px; height: 54px; border-radius: 50%; flex: none; background: #9ca3af;
+          box-shadow: inset 0 -4px 8px rgba(0,0,0,.2); }
+  .out.empty .lamp { background: #22c55e; box-shadow: 0 0 18px #22c55e, inset 0 -4px 8px rgba(0,0,0,.15); }
+  .out.full .lamp { background: #ef4444; box-shadow: 0 0 18px #ef4444, inset 0 -4px 8px rgba(0,0,0,.15); }
+  .out .big { font-size: 22px; font-weight: 700; }
+  .out.empty .big { color: var(--ok); } .out.full .big { color: var(--ko); }
+  .out .sub { color: var(--muted); font-size: 13px; }
+  .pin { margin-left: auto; text-align: right; font-size: 13px; color: var(--muted); }
+  .pin b { display: block; font-size: 18px; color: var(--ink); font-variant-numeric: tabular-nums; }
+
+  /* Immagine */
+  .tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; align-items: center; }
+  .tabs button.tab { border: 1px solid var(--line); background: #fff; }
+  .tabs button.tab.sel { background: var(--ink); color: #fff; border-color: var(--ink); }
+  .tabs .sp { flex: 1; }
+  .view { position: relative; background: #000; border-radius: 8px; overflow: hidden; }
+  canvas { display: block; width: 100%; height: auto; image-rendering: auto; }
+  canvas.draw { cursor: crosshair; touch-action: none; }
+  .overlay-msg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+                 color: #fff; background: rgba(0,0,0,.55); font-weight: 600; text-align: center; padding: 20px; }
+  .legend { display: flex; gap: 14px; font-size: 12px; color: var(--muted); margin-top: 8px; flex-wrap: wrap; }
+  .sw { display: inline-block; width: 12px; height: 12px; border-radius: 2px; vertical-align: -2px; margin-right: 4px; }
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 10px; }
+  .stat { background: var(--bg); border-radius: 6px; padding: 6px 8px; }
+  .stat span { display: block; font-size: 11px; color: var(--muted); }
+  .stat b { font-variant-numeric: tabular-nums; }
+
+  /* Controlli */
+  button { font: inherit; padding: 7px 12px; border-radius: 7px; border: 1px solid transparent; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  .primary { background: var(--accent); color: #fff; }
+  .secondary { background: #fff; border-color: var(--line); color: var(--ink); }
+  .teach-btn { width: 100%; padding: 12px; font-weight: 600; font-size: 15px; background: #1e40af; color: #fff; }
+  .field { margin-bottom: 12px; }
+  .field label { display: flex; justify-content: space-between; font-weight: 600; font-size: 14px; }
+  .field label small { font-weight: 400; color: var(--muted); }
+  .field .row { display: flex; gap: 8px; align-items: center; }
+  .field input[type=range] { flex: 1; }
+  .field input[type=number] { width: 84px; }
+  .field .help { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  input[type=number] { font: inherit; padding: 5px 6px; border: 1px solid var(--line); border-radius: 6px; }
+  .roi { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+  .roi label { font-size: 12px; color: var(--muted); font-weight: 400; display: block; }
+  .roi > div { min-width: 0; }
+  .roi input { width: 100%; }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
+  .note { font-size: 13px; padding: 8px 10px; border-radius: 6px; margin-top: 10px; display: none; }
+  .note.show { display: block; }
+  .note.warn { background: var(--warn-bg); color: var(--warn); }
+  .note.ok { background: var(--ok-bg); color: var(--ok); }
+  .note.err { background: var(--ko-bg); color: var(--ko); }
+  .dirty { color: var(--warn); font-size: 12px; font-weight: 600; display: none; }
+  .dirty.show { display: inline; }
+  .muted { color: var(--muted); font-size: 13px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Controllo strato di palletizzazione vuoto</h1>
+  <div class="conn"><span class="dot" id="dot"></span><span id="conn">connessione…</span></div>
+</header>
+
+<main>
+  <div class="col">
+    <section class="card">
+      <h2>Uscita verso PLC</h2>
+      <div class="out" id="out">
+        <div class="lamp"></div>
+        <div>
+          <div class="big" id="outText">—</div>
+          <div class="sub" id="outSub">in attesa dei dati dal sensore</div>
+        </div>
+        <div class="pin">GPIO0<b id="pinVal">—</b></div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="tabs">
+        <button class="tab sel" data-v="cam">Camera</button>
+        <button class="tab" data-v="diff">Differenza</button>
+        <button class="tab" data-v="ref">Riferimento</button>
+        <span class="sp"></span>
+        <button class="secondary" id="drawBtn" title="Trascina sull'immagine per definire la zona da controllare">Disegna zona</button>
+        <button class="secondary" id="pauseBtn">Pausa</button>
+      </div>
+      <div class="view">
+        <canvas id="cv" width="320" height="240"></canvas>
+        <div class="overlay-msg" id="viewMsg">Collegamento al sensore…</div>
+      </div>
+      <div class="legend">
+        <span><i class="sw" style="background:#facc15"></i>Zona controllata (ROI)</span>
+        <span><i class="sw" style="background:#ef4444"></i>Oggetti rilevati</span>
+        <span id="viewHelp"></span>
+      </div>
+      <div class="stats">
+        <div class="stat"><span>Oggetti</span><b id="sBlobs">—</b></div>
+        <div class="stat"><span>Fotogrammi/s</span><b id="sFps">—</b></div>
+        <div class="stat"><span>Memoria libera</span><b id="sMem">—</b></div>
+        <div class="stat"><span>Acceso da</span><b id="sUp">—</b></div>
+      </div>
+    </section>
+  </div>
+
+  <div class="col">
+    <section class="card">
+      <h2>Riferimento strato vuoto</h2>
+      <p class="muted" style="margin-top:0">Posiziona lo strato <b>vuoto</b> davanti alla camera, poi acquisisci.
+        Durante l'acquisizione l'uscita resta bassa.</p>
+      <button class="teach-btn" id="teachBtn">Acquisisci riferimento</button>
+      <div class="note" id="teachNote"></div>
+    </section>
+
+    <section class="card">
+      <h2>Parametri di visione <span class="dirty" id="dirty">● non salvati</span></h2>
+      <form id="form" autocomplete="off">
+        <div class="field">
+          <label>Zona controllata (ROI) <small>pixel su 320×240</small></label>
+          <div class="roi">
+            <div><label>X</label><input type="number" id="roi0" min="0" max="312"></div>
+            <div><label>Y</label><input type="number" id="roi1" min="0" max="232"></div>
+            <div><label>Larghezza</label><input type="number" id="roi2" min="8" max="320"></div>
+            <div><label>Altezza</label><input type="number" id="roi3" min="8" max="240"></div>
+          </div>
+          <div class="help">Usa “Disegna zona” e trascina sull'immagine. Includi solo lo strato.</div>
+        </div>
+        <div id="fields"></div>
+        <div class="actions">
+          <button type="submit" class="primary" id="saveBtn">Salva</button>
+          <button type="button" class="secondary" id="undoBtn">Annulla modifiche</button>
+          <button type="button" class="secondary" id="defBtn">Valori predefiniti</button>
+        </div>
+        <div class="note" id="cfgNote"></div>
+      </form>
+    </section>
+  </div>
+</main>
+
+<script>
+const FIELDS = [
+  { k: "diff_threshold", label: "Soglia differenza", unit: "livelli di grigio",
+    help: "Quanto deve cambiare un pixel rispetto al riferimento. Più alta = meno sensibile a ombre e luce." },
+  { k: "min_blob_pixels", label: "Area minima oggetto", unit: "pixel", sliderMax: 5000,
+    help: "Deve essere minore dell'area di un barattolo nel punto più lontano dalla camera." },
+  { k: "confirm_frames", label: "Fotogrammi di conferma", unit: "fotogrammi", sliderMax: 30,
+    help: "Fotogrammi consecutivi concordi prima di cambiare l'uscita (anti-sfarfallio)." },
+  { k: "blur", label: "Sfocatura", unit: "0 = no",
+    help: "Riduce il rumore. Se la cambi, rifai l'acquisizione del riferimento." },
+  { k: "erode", label: "Erosione", unit: "0 = no",
+    help: "Elimina i puntini isolati nell'immagine differenza." },
+  { k: "jpeg_quality", label: "Qualità immagine web", unit: "%",
+    help: "Solo per la visualizzazione in questa pagina." },
+];
+
+const $ = (id) => document.getElementById(id);
+const cv = $("cv"), ctx = cv.getContext("2d");
+let view = "cam", paused = false, drawing = false, drag = null;
+let saved = null, defaults = null, limits = null, last = null, lastImg = null;
+
+// ---------- Parametri ----------
+function buildFields() {
+  $("fields").innerHTML = FIELDS.map(f => {
+    const [lo, hi] = limits[f.k];
+    const smax = Math.min(hi, f.sliderMax || hi);
+    return `<div class="field">
+      <label>${f.label} <small>${f.unit}</small></label>
+      <div class="row">
+        <input type="range" id="r_${f.k}" min="${lo}" max="${smax}" step="1">
+        <input type="number" id="n_${f.k}" min="${lo}" max="${hi}" step="1">
+      </div>
+      <div class="help">${f.help}</div></div>`;
+  }).join("");
+  FIELDS.forEach(f => {
+    const r = $("r_" + f.k), n = $("n_" + f.k);
+    r.addEventListener("input", () => { n.value = r.value; markDirty(); });
+    n.addEventListener("input", () => { r.value = n.value; markDirty(); });
+  });
+  for (let i = 0; i < 4; i++) $("roi" + i).addEventListener("input", () => { markDirty(); redraw(); });
+}
+
+function fillForm(c) {
+  FIELDS.forEach(f => { $("r_" + f.k).value = c[f.k]; $("n_" + f.k).value = c[f.k]; });
+  c.roi.forEach((v, i) => $("roi" + i).value = v);
+  markDirty();
+  redraw();
+}
+
+function readForm() {
+  const c = {};
+  FIELDS.forEach(f => c[f.k] = parseInt($("n_" + f.k).value, 10));
+  c.roi = [0, 1, 2, 3].map(i => parseInt($("roi" + i).value, 10) || 0);
+  return c;
+}
+
+function markDirty() {
+  if (!saved) return;
+  const f = readForm();
+  const same = f.roi.every((v, i) => v === saved.roi[i]) && FIELDS.every(x => f[x.k] === saved[x.k]);
+  $("dirty").classList.toggle("show", !same);
+}
+
+function note(id, cls, text) {
+  const n = $(id);
+  n.className = "note show " + cls;
+  n.textContent = text;
+  clearTimeout(n._t);
+  if (cls === "ok") n._t = setTimeout(() => n.classList.remove("show"), 4000);
+}
+
+async function loadConfig() {
+  const r = await fetch("/config");
+  const j = await r.json();
+  saved = j.cfg; defaults = j.defaults; limits = j.limits;
+  buildFields();
+  fillForm(saved);
+}
+
+$("form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  $("saveBtn").disabled = true;
+  try {
+    const r = await fetch("/config", { method: "POST", headers: { "Content-Type": "application/json" },
+                                       body: JSON.stringify(readForm()) });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || r.status);
+    saved = j.cfg;
+    fillForm(saved);
+    if (j.reteach_suggested) note("cfgNote", "warn", "Salvato. Hai cambiato la sfocatura: rifai l'acquisizione del riferimento.");
+    else note("cfgNote", "ok", "Parametri salvati sul sensore.");
+  } catch (err) {
+    note("cfgNote", "err", "Salvataggio non riuscito: " + err.message);
+  } finally {
+    $("saveBtn").disabled = false;
+  }
+});
+$("undoBtn").onclick = () => saved && fillForm(saved);
+$("defBtn").onclick = () => defaults && fillForm(defaults);
+
+// ---------- Teach ----------
+$("teachBtn").onclick = async () => {
+  if (!confirm("Lo strato davanti alla camera è VUOTO?\n\nL'immagine attuale diventerà il nuovo riferimento.")) return;
+  $("teachBtn").disabled = true;
+  const before = last ? last.teach_count : -1;
+  try {
+    const r = await fetch("/teach", { method: "POST" });
+    if (!r.ok) throw new Error(r.status);
+    note("teachNote", "warn", "Acquisizione in corso…");
+    const t0 = Date.now();
+    while (Date.now() - t0 < 15000) {
+      await new Promise(res => setTimeout(res, 400));
+      if (last && last.teach_count > before && !last.teaching) {
+        note("teachNote", "ok", "Riferimento acquisito e salvato.");
+        return;
+      }
+    }
+    note("teachNote", "err", "Nessuna conferma dal sensore: controlla la vista Riferimento.");
+  } catch (err) {
+    note("teachNote", "err", "Richiesta non riuscita: " + err.message);
+  } finally {
+    $("teachBtn").disabled = false;
+  }
+};
+
+// ---------- Immagine ----------
+const HELP = {
+  cam: "Immagine dal vivo",
+  diff: "Bianco = diverso dal riferimento",
+  ref: "Immagine dello strato vuoto memorizzata",
+};
+document.querySelectorAll(".tab").forEach(b => b.onclick = () => {
+  document.querySelectorAll(".tab").forEach(x => x.classList.toggle("sel", x === b));
+  view = b.dataset.v;
+  $("viewHelp").textContent = HELP[view];
+});
+$("viewHelp").textContent = HELP[view];
+$("pauseBtn").onclick = () => {
+  paused = !paused;
+  $("pauseBtn").textContent = paused ? "Riprendi" : "Pausa";
+};
+$("drawBtn").onclick = () => {
+  drawing = !drawing;
+  cv.classList.toggle("draw", drawing);
+  $("drawBtn").className = drawing ? "primary" : "secondary";
+  $("drawBtn").textContent = drawing ? "Trascina sull'immagine…" : "Disegna zona";
+};
+
+function toImg(e) {
+  const r = cv.getBoundingClientRect();
+  return [Math.round(Math.max(0, Math.min(cv.width, (e.clientX - r.left) * cv.width / r.width))),
+          Math.round(Math.max(0, Math.min(cv.height, (e.clientY - r.top) * cv.height / r.height)))];
+}
+cv.addEventListener("pointerdown", e => {
+  if (!drawing) return;
+  cv.setPointerCapture(e.pointerId);
+  drag = toImg(e);
+});
+cv.addEventListener("pointermove", e => {
+  if (!drag) return;
+  const [x, y] = toImg(e);
+  const x0 = Math.min(drag[0], x), y0 = Math.min(drag[1], y);
+  [x0, y0, Math.max(8, Math.abs(x - drag[0])), Math.max(8, Math.abs(y - drag[1]))]
+    .forEach((v, i) => $("roi" + i).value = v);
+  markDirty();
+  redraw();
+});
+cv.addEventListener("pointerup", () => {
+  if (!drag) return;
+  drag = null;
+  $("drawBtn").click();          // esce dalla modalità disegno
+  note("cfgNote", "warn", "Zona modificata: premi Salva per applicarla.");
+});
+
+function redraw() {
+  if (lastImg) ctx.drawImage(lastImg, 0, 0, cv.width, cv.height);
+  else { ctx.fillStyle = "#000"; ctx.fillRect(0, 0, cv.width, cv.height); }
+  const lw = Math.max(1, cv.width / 320);
+  // Oggetti rilevati
+  if (last && view !== "ref") {
+    ctx.lineWidth = 2 * lw;
+    ctx.strokeStyle = "#ef4444";
+    ctx.fillStyle = "#ef4444";
+    ctx.font = `${11 * lw}px system-ui, sans-serif`;
+    last.blobs.forEach(([x, y, w, h, px]) => {
+      ctx.strokeRect(x, y, w, h);
+      ctx.fillText(px + " px", x + 2, y > 12 ? y - 3 : y + h + 11);
+    });
+  }
+  // ROI (quella nel modulo: mostra anche le modifiche non salvate)
+  const roi = [0, 1, 2, 3].map(i => parseInt($("roi" + i).value, 10));
+  if (roi.every(v => !isNaN(v))) {
+    ctx.setLineDash([6 * lw, 4 * lw]);
+    ctx.lineWidth = 2 * lw;
+    ctx.strokeStyle = "#facc15";
+    ctx.strokeRect(roi[0] + 1, roi[1] + 1, roi[2] - 2, roi[3] - 2);
+    ctx.setLineDash([]);
+  }
+}
+
+function fmtUptime(s) {
+  const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60);
+  return h ? `${h} h ${m} min` : m ? `${m} min` : `${s} s`;
+}
+
+function showStatus(st) {
+  last = st;
+  const o = $("out");
+  if (st.teaching) {
+    o.className = "out";
+    $("outText").textContent = "ACQUISIZIONE RIFERIMENTO";
+    $("outSub").textContent = "uscita bassa durante l'acquisizione";
+  } else {
+    o.className = "out " + (st.empty ? "empty" : "full");
+    $("outText").textContent = st.empty ? "STRATO VUOTO" : "STRATO NON VUOTO";
+    const conf = parseInt($("n_confirm_frames")?.value || "0", 10);
+    $("outSub").textContent = st.frame_empty === st.empty
+      ? (st.empty ? "nessun oggetto nella zona" : `${st.n_blobs} oggetti nella zona`)
+      : `in cambiamento… ${st.streak}/${saved ? saved.confirm_frames : conf} fotogrammi`;
+  }
+  $("pinVal").textContent = st.out ? "ALTO" : "BASSO";
+  $("sBlobs").textContent = st.n_blobs;
+  $("sFps").textContent = st.fps.toFixed(1);
+  $("sMem").textContent = Math.round(st.mem / 1024) + " kB";
+  $("sUp").textContent = fmtUptime(st.uptime);
+  if (cv.width !== st.w) { cv.width = st.w; cv.height = st.h; }
+}
+
+function online(ok, st) {
+  $("dot").className = "dot " + (ok ? "on" : "off");
+  $("conn").textContent = ok ? `connesso · ${st.ip} · ${st.net}` : "sensore non raggiungibile";
+  $("viewMsg").style.display = ok ? "none" : "flex";
+  if (!ok) {
+    $("viewMsg").textContent = "Sensore non raggiungibile – nuovo tentativo…";
+    $("out").className = "out";
+    $("outText").textContent = "NESSUN DATO";
+    $("outSub").textContent = "verifica la connessione WiFi al sensore";
+    $("pinVal").textContent = "—";
+  }
+}
+
+function loadImage(blob) {
+  return new Promise((res, rej) => {
+    const url = URL.createObjectURL(blob), im = new Image();
+    im.onload = () => { URL.revokeObjectURL(url); res(im); };
+    im.onerror = () => { URL.revokeObjectURL(url); rej(new Error("immagine non valida")); };
+    im.src = url;
+  });
+}
+
+async function frameLoop() {
+  let delay = 60;
+  try {
+    const ctl = new AbortController();
+    const to = setTimeout(() => ctl.abort(), 5000);
+    const r = await fetch(paused ? "/status" : `/frame.jpg?v=${view}&t=${Date.now()}`, { signal: ctl.signal });
+    clearTimeout(to);
+    if (!r.ok) throw new Error(r.status);
+    let st;
+    if (paused) st = await r.json();
+    else {
+      st = JSON.parse(r.headers.get("X-Status"));
+      lastImg = await loadImage(await r.blob());
+    }
+    showStatus(st);
+    online(true, st);
+    if (!saved) await loadConfig();
+    redraw();
+    if (paused) delay = 500;
+  } catch (err) {
+    online(false);
+    delay = 1500;
+  }
+  setTimeout(frameLoop, delay);
+}
+frameLoop();
+</script>
+</body>
+</html>
