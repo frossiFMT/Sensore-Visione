@@ -42,7 +42,9 @@ TEACH_HOLD_MS = 1000
 REF_PATH = "/ref.pgm"
 CFG_PATH = "/config.json"
 HTML_PATH = "/index.html"
-USE_WATCHDOG = False              # True in produzione: reset automatico se lo script si blocca
+USE_WATCHDOG = True               # reset automatico se lo script si blocca (False solo con OpenMV IDE)
+WATCHDOG_MS = 8000
+MAX_CONSECUTIVE_ERRORS = 10       # errori di fila nel ciclo prima di riavviare la scheda
 DEBUG_PRINT = False               # stampa lo stato sulla USB a ogni fotogramma
 
 # ---------------- PARAMETRI DI VISIONE (modificabili dalla pagina web) ----------------
@@ -54,10 +56,12 @@ DEFAULTS = {
     "blur": 1,                    # sfocatura anti-rumore (0 = disattiva)
     "erode": 1,                   # erosione: elimina puntini isolati (0 = disattiva)
     "jpeg_quality": 50,           # qualita' immagine inviata alla pagina web
+    "light_comp": 1,              # compensazione luminosita' (il GC2145 non blocca l'esposizione)
 }
 LIMITS = {
+    "light_comp": (0, 1),
     "diff_threshold": (1, 255),
-    "min_blob_pixels": (1, 76800),
+    "min_blob_pixels": (10, 76800),   # valori piu' bassi fanno contare il rumore come oggetti
     "confirm_frames": (1, 100),
     "blur": (0, 4),
     "erode": (0, 4),
@@ -162,6 +166,27 @@ def capture():
     return raw
 
 
+def normalize():
+    """Porta la luminosita' di 'work' a quella del riferimento.
+
+    Il sensore della Nicla regola l'esposizione da solo e non si puo' bloccare: senza
+    questa correzione tutta l'immagine risulterebbe "diversa" dal riferimento quando la
+    camera schiarisce o scurisce. Si usa la mediana della ROI (robusta agli oggetti).
+    Ritorna il fattore applicato.
+    """
+    if not cfg["light_comp"]:
+        return 1.0
+    roi = cfg["roi"]
+    cm = work.get_statistics(roi=roi).median()
+    rm = ref.get_statistics(roi=roi).median()
+    if cm < 4 or rm < 4:
+        return 1.0
+    k = clamp(rm / cm, 0.33, 3.0)
+    if abs(k - 1.0) > 0.02:
+        work.gamma_corr(gamma=1.0, contrast=k, brightness=0.0)
+    return k
+
+
 def teach():
     # Media di alcuni fotogrammi per un riferimento meno rumoroso.
     leds(0, 0, 1)
@@ -234,6 +259,13 @@ teach_count = 0
 last_blobs = []
 fps = 0.0
 frame_no = 0
+raw = None
+light_k = 1.0                     # fattore di compensazione luminosita' applicato
+diff_p99 = 0                      # differenza tipica nella ROI (99 percentile): guida per la soglia
+last_error = ""
+last_error_ms = 0
+error_count = 0
+consecutive_errors = 0
 
 
 def status():
@@ -253,6 +285,11 @@ def status():
         "ip": ip, "net": net_name,
         "mem": gc.mem_free(),
         "uptime": time.ticks_ms() // 1000,
+        "error": last_error,
+        "error_age": (time.ticks_diff(time.ticks_ms(), last_error_ms) // 1000) if last_error else -1,
+        "error_count": error_count,
+        "light_k": round(light_k, 2),
+        "diff_p99": diff_p99,
     }
 
 
@@ -286,7 +323,7 @@ def send_file(cl, path, ctype):
 
 
 def send_frame(cl, view, raw):
-    src = ref if view == "ref" else work if view == "diff" else raw
+    src = ref if view == "ref" else work if (view == "diff" or raw is None) else raw
     gc.collect()
     try:
         jpg = src.compressed(quality=cfg["jpeg_quality"])
@@ -305,7 +342,9 @@ def send_frame(cl, view, raw):
 
 
 def read_request(cl):
-    cl.settimeout(2)
+    # Timeout breve: i browser aprono connessioni "di riserva" senza inviare nulla
+    # e non devono rallentare il controllo.
+    cl.settimeout(0.5)
     req = b""
     while b"\r\n\r\n" not in req:
         chunk = cl.recv(512)
@@ -329,6 +368,7 @@ def read_request(cl):
         if not chunk:
             break
         body += chunk
+    cl.settimeout(2)                   # per l'invio della risposta
     path, _, query = target.partition("?")
     q = {}
     for kv in query.split("&"):
@@ -359,7 +399,10 @@ def handle(cl, raw):
             return
         reteach = new["blur"] != cfg["blur"]
         cfg = new
-        save_cfg(cfg)
+        try:
+            save_cfg(cfg)
+        except OSError as e:
+            log("Config non salvata su flash:", e)   # resta comunque applicata
         log("Config salvata:", cfg)
         send_json(cl, {"cfg": cfg, "reteach_suggested": reteach})
     elif path == "/teach" and method == "POST":
@@ -372,7 +415,12 @@ def handle(cl, raw):
 def serve(raw):
     if srv is None:
         return
+    t0 = time.ticks_ms()
     for _ in range(4):                 # al massimo 4 richieste per fotogramma
+        if time.ticks_diff(time.ticks_ms(), t0) > 1000:
+            return                     # il controllo dello strato ha la precedenza
+        if wdt:
+            wdt.feed()
         try:
             cl, _addr = srv.accept()
         except OSError:
@@ -399,15 +447,15 @@ if not has_ref:
 
 if USE_WATCHDOG:
     from machine import WDT
-    wdt = WDT(timeout=5000)
+    wdt = WDT(timeout=WATCHDOG_MS)
 
 clock = time.clock()
 
-# ---------------- CICLO PRINCIPALE ----------------
-while True:
-    clock.tick()
-    if wdt:
-        wdt.feed()
+
+def step():
+    """Un ciclo di controllo: teach se richiesto, acquisizione, rilevamento, uscita."""
+    global teach_since, teach_pending, teach_count, has_ref, state_empty, streak
+    global raw, last_blobs, frame_empty, frame_no, fps, light_k, diff_p99
 
     # --- richiesta teach dal PLC (pin) ---
     if teach_in.value() == 0:
@@ -433,7 +481,9 @@ while True:
 
     # --- rilevamento ---
     raw = capture()
+    light_k = normalize()                             # compensa l'esposizione automatica
     work.difference(ref)                              # |frame - riferimento|
+    diff_p99 = work.get_histogram(roi=cfg["roi"]).get_percentile(0.99).value()
     work.binary([(cfg["diff_threshold"], 255)])       # pixel cambiati -> bianco
     if cfg["erode"]:
         work.erode(cfg["erode"])                      # elimina puntini di rumore
@@ -463,5 +513,42 @@ while True:
         print("VUOTO" if state_empty else "NON VUOTO", "oggetti:", len(last_blobs),
               "fps: %.1f" % fps)
 
-    # --- pagina web ---
+
+def on_error(e):
+    """Un errore nel ciclo non deve fermare il sensore: uscita bassa, si registra e si riprova."""
+    global last_error, last_error_ms, error_count, consecutive_errors
+    global state_empty, streak, last_blobs, frame_empty
+    out.low()                                         # fail-safe
+    leds(1, 0, 1)
+    state_empty, streak, frame_empty = False, 0, False
+    last_blobs = []
+    gc.collect()
+    if isinstance(e, MemoryError):
+        last_error = ("Memoria esaurita: l'immagine differenza e' troppo rumorosa. "
+                      "Alza 'Soglia differenza' o 'Area minima', oppure attiva 'Erosione'.")
+    else:
+        last_error = "%s: %s" % (type(e).__name__, e)
+    last_error_ms = time.ticks_ms()
+    error_count += 1
+    consecutive_errors += 1
+    log("ERRORE (%d di fila):" % consecutive_errors, last_error)
+    if consecutive_errors >= MAX_CONSECUTIVE_ERRORS:
+        log("Troppi errori di fila: riavvio della scheda")
+        pyb.delay(200)
+        import machine
+        machine.reset()
+    pyb.delay(50)
+
+
+# ---------------- CICLO PRINCIPALE ----------------
+while True:
+    clock.tick()
+    if wdt:
+        wdt.feed()
+    try:
+        step()
+        consecutive_errors = 0
+    except Exception as e:
+        on_error(e)
+    # --- pagina web (anche dopo un errore, cosi' la pagina lo mostra) ---
     serve(raw)

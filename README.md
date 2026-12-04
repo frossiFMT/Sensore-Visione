@@ -45,6 +45,18 @@ I pin della Nicla sono a **3,3 V**: **non collegarli direttamente** a ingressi/u
    strato vuoto davanti alla camera → il riferimento viene salvato. Puoi comunque
    rifarlo subito dalla pagina web.
 
+## Come fare una prova
+
+1. **Fissa la camera** (staffa, morsetto, nastro): non deve essere tenuta in mano né
+   appesa al cavo. Anche uno spostamento di pochi millimetri rende "diversa" tutta
+   l'immagine.
+2. Mettila ad almeno **30–40 cm** dalla superficie: più vicino è sfocata.
+3. Con la superficie vuota premi **Acquisisci riferimento**.
+4. Guarda **Differenza tipica**: con la scena vuota deve restare bassa (indicativamente
+   sotto 20–25). Imposta la **Soglia differenza** circa 15 sopra quel valore.
+5. Metti un oggetto: deve comparire il riquadro rosso e, dopo mezzo secondo,
+   "STRATO NON VUOTO". Se l'oggetto non viene visto, abbassa soglia o area minima.
+
 ## Interfaccia web
 
 La Nicla crea una sua rete WiFi (nessun collegamento alla rete di stabilimento):
@@ -87,8 +99,16 @@ Per rifare il teach senza pagina web: chiudi GPIO1 a GND per 1 s, oppure cancell
 | Sfocatura / Erosione | Riducono il rumore. Dopo aver cambiato la sfocatura rifai il riferimento. |
 
 I valori predefiniti sono in `DEFAULTS` in `main.py`. In testa al file restano anche
-`USE_WATCHDOG` (`True` in produzione: se lo script si blocca la scheda si resetta e
-l'uscita torna bassa) e le impostazioni di rete.
+le impostazioni di rete e `USE_WATCHDOG` (attivo: se lo script si blocca per più di 8 s
+la scheda si riavvia; mettilo a `False` solo se usi OpenMV IDE).
+
+## Errori
+
+Un errore durante il controllo (es. memoria esaurita perché con soglia troppo bassa il
+rumore genera migliaia di "oggetti") non ferma il sensore: l'uscita va bassa, il LED
+diventa viola, la pagina web mostra l'errore in rosso sotto l'indicatore d'uscita e il
+controllo riprende al fotogramma successivo. Dopo 10 errori di fila la scheda si riavvia
+da sola (parametri e riferimento restano salvati).
 
 ## Limiti da tenere presenti
 
@@ -97,5 +117,8 @@ l'uscita torna bassa) e le impostazioni di rete.
   (lato sicuro). Conviene un'illuminazione dedicata e rifare il teach se cambia.
 - Il fondo (pallet/interfalda) deve presentarsi sempre uguale: se cambia tipo di
   interfalda o di pallet, rifare il teach.
+- I file scritti dalla Nicla (`config.json`, `ref.pgm`) compaiono nell'unità di Windows
+  solo dopo aver scollegato e ricollegato la scheda. Non copiare file mentre la Nicla sta
+  salvando, e dopo ogni copia espelli l'unità e resetta.
 - Il sensore GC2145 della Nicla non permette di bloccare tutti i controlli automatici
   di esposizione: per questo serve la luce stabile.

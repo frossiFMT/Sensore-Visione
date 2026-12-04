@@ -55,7 +55,7 @@
                  color: #fff; background: rgba(0,0,0,.55); font-weight: 600; text-align: center; padding: 20px; }
   .legend { display: flex; gap: 14px; font-size: 12px; color: var(--muted); margin-top: 8px; flex-wrap: wrap; }
   .sw { display: inline-block; width: 12px; height: 12px; border-radius: 2px; vertical-align: -2px; margin-right: 4px; }
-  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 10px; }
+  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 10px; }
   .stat { background: var(--bg); border-radius: 6px; padding: 6px 8px; }
   .stat span { display: block; font-size: 11px; color: var(--muted); }
   .stat b { font-variant-numeric: tabular-nums; }
@@ -107,6 +107,7 @@
         </div>
         <div class="pin">GPIO0<b id="pinVal">—</b></div>
       </div>
+      <div class="note err" id="errNote"></div>
     </section>
 
     <section class="card">
@@ -129,6 +130,8 @@
       </div>
       <div class="stats">
         <div class="stat"><span>Oggetti</span><b id="sBlobs">—</b></div>
+        <div class="stat" title="99% dei pixel della zona differisce dal riferimento meno di questo valore. Con strato vuoto: tieni la soglia sopra questo numero."><span>Differenza tipica</span><b id="sP99">—</b></div>
+        <div class="stat" title="Fattore con cui viene corretta la luminosità per riportarla a quella del riferimento"><span>Correzione luce</span><b id="sK">—</b></div>
         <div class="stat"><span>Fotogrammi/s</span><b id="sFps">—</b></div>
         <div class="stat"><span>Memoria libera</span><b id="sMem">—</b></div>
         <div class="stat"><span>Acceso da</span><b id="sUp">—</b></div>
@@ -172,8 +175,10 @@
 
 <script>
 const FIELDS = [
+  { k: "light_comp", label: "Compensazione luminosità", bool: true,
+    help: "Corregge le variazioni di esposizione automatica della camera. Lasciala attiva." },
   { k: "diff_threshold", label: "Soglia differenza", unit: "livelli di grigio",
-    help: "Quanto deve cambiare un pixel rispetto al riferimento. Più alta = meno sensibile a ombre e luce." },
+    help: "Quanto deve cambiare un pixel rispetto al riferimento. Con lo strato vuoto mettila un po' sopra la “Differenza tipica” (es. +15)." },
   { k: "min_blob_pixels", label: "Area minima oggetto", unit: "pixel", sliderMax: 5000,
     help: "Deve essere minore dell'area di un barattolo nel punto più lontano dalla camera." },
   { k: "confirm_frames", label: "Fotogrammi di conferma", unit: "fotogrammi", sliderMax: 30,
@@ -194,6 +199,10 @@ let saved = null, defaults = null, limits = null, last = null, lastImg = null;
 // ---------- Parametri ----------
 function buildFields() {
   $("fields").innerHTML = FIELDS.map(f => {
+    if (f.bool) return `<div class="field">
+      <label style="justify-content:flex-start;gap:8px;cursor:pointer">
+        <input type="checkbox" id="c_${f.k}"> ${f.label}</label>
+      <div class="help">${f.help}</div></div>`;
     const [lo, hi] = limits[f.k];
     const smax = Math.min(hi, f.sliderMax || hi);
     return `<div class="field">
@@ -205,6 +214,7 @@ function buildFields() {
       <div class="help">${f.help}</div></div>`;
   }).join("");
   FIELDS.forEach(f => {
+    if (f.bool) { $("c_" + f.k).addEventListener("change", markDirty); return; }
     const r = $("r_" + f.k), n = $("n_" + f.k);
     r.addEventListener("input", () => { n.value = r.value; markDirty(); });
     n.addEventListener("input", () => { r.value = n.value; markDirty(); });
@@ -213,7 +223,10 @@ function buildFields() {
 }
 
 function fillForm(c) {
-  FIELDS.forEach(f => { $("r_" + f.k).value = c[f.k]; $("n_" + f.k).value = c[f.k]; });
+  FIELDS.forEach(f => {
+    if (f.bool) $("c_" + f.k).checked = !!c[f.k];
+    else { $("r_" + f.k).value = c[f.k]; $("n_" + f.k).value = c[f.k]; }
+  });
   c.roi.forEach((v, i) => $("roi" + i).value = v);
   markDirty();
   redraw();
@@ -221,7 +234,7 @@ function fillForm(c) {
 
 function readForm() {
   const c = {};
-  FIELDS.forEach(f => c[f.k] = parseInt($("n_" + f.k).value, 10));
+  FIELDS.forEach(f => c[f.k] = f.bool ? ($("c_" + f.k).checked ? 1 : 0) : parseInt($("n_" + f.k).value, 10));
   c.roi = [0, 1, 2, 3].map(i => parseInt($("roi" + i).value, 10) || 0);
   return c;
 }
@@ -391,7 +404,16 @@ function showStatus(st) {
       : `in cambiamento… ${st.streak}/${saved ? saved.confirm_frames : conf} fotogrammi`;
   }
   $("pinVal").textContent = st.out ? "ALTO" : "BASSO";
+  const en = $("errNote");
+  if (st.error && st.error_age >= 0 && st.error_age < 60) {
+    en.classList.add("show");
+    en.textContent = `Errore ${st.error_age} s fa (totale ${st.error_count}): ${st.error}`;
+  } else en.classList.remove("show");
   $("sBlobs").textContent = st.n_blobs;
+  $("sP99").textContent = st.diff_p99 ?? "—";
+  $("sK").textContent = st.light_k != null ? "×" + st.light_k.toFixed(2) : "—";
+  const thr = saved ? saved.diff_threshold : null;
+  $("sP99").style.color = thr != null && st.diff_p99 >= thr ? "var(--ko)" : "";
   $("sFps").textContent = st.fps.toFixed(1);
   $("sMem").textContent = Math.round(st.mem / 1024) + " kB";
   $("sUp").textContent = fmtUptime(st.uptime);
